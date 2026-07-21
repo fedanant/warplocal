@@ -14,6 +14,7 @@ use warp_managed_secrets::ManagedSecretManager;
 use warp_managed_secrets::client::IdentityTokenOptions;
 use warpui::{ModelContext, ModelHandle, SingletonEntity};
 
+use crate::channel::ChannelState;
 use crate::settings::{AISettings, AISettingsChangedEvent};
 use crate::terminal::event::{AfterBlockCompletedEvent, BlockType, UserBlockCompleted};
 use crate::terminal::model_events::{ModelEvent, ModelEventDispatcher};
@@ -346,6 +347,10 @@ fn refresh_aws_credentials_oidc(
     let (tx, rx) = channel();
     let _ = ctx.spawn(
         async move {
+            if ChannelState::is_external_network_disabled() {
+                anyhow::bail!("external network is disabled");
+            }
+
             let token = token_future
                 .await
                 .context("Failed to mint AWS Bedrock task identity token")?;

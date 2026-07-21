@@ -203,6 +203,9 @@ pub async fn install_npm(client: &http_client::Client) -> Result<PathBuf> {
 
     // Download Node.js
     let url = dist.download_url(version);
+    if warp_core::channel::ChannelState::should_block_external_url(&url) {
+        bail!("external network is disabled");
+    }
     log::info!("Downloading Node.js from {}", url);
 
     let response = client

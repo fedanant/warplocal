@@ -4,7 +4,7 @@ use warp_multi_agent_api as api;
 
 use super::{
     api_keys_with_warp_credit_fallback_setting, get_supported_cli_agent_tools, get_supported_tools,
-    supports_orchestration_v2,
+    openai_chat_completions_url, select_local_openai_model, supports_orchestration_v2,
 };
 use crate::ai::agent::api::RequestParams;
 use crate::ai::blocklist::SessionContext;
@@ -57,6 +57,70 @@ fn request_params_for_remote(host_id: Option<HostId>) -> RequestParams {
             host_id,
         }));
     params
+}
+
+#[test]
+fn openai_chat_completions_url_appends_path_to_base_url() {
+    assert_eq!(
+        openai_chat_completions_url("https://example.com/v1/"),
+        "https://example.com/v1/chat/completions"
+    );
+}
+
+#[test]
+fn openai_chat_completions_url_preserves_complete_path() {
+    assert_eq!(
+        openai_chat_completions_url("https://example.com/v1/chat/completions"),
+        "https://example.com/v1/chat/completions"
+    );
+}
+
+fn custom_model_providers(models: &[(&str, &str)]) -> api::request::settings::CustomModelProviders {
+    api::request::settings::CustomModelProviders {
+        providers: vec![
+            api::request::settings::custom_model_providers::CustomModelProvider {
+                base_url: "https://example.com/v1".to_owned(),
+                api_key: "key".to_owned(),
+                models: models
+                    .iter()
+                    .map(|(slug, config_key)| {
+                        api::request::settings::custom_model_providers::CustomModel {
+                            slug: (*slug).to_owned(),
+                            config_key: (*config_key).to_owned(),
+                        }
+                    })
+                    .collect(),
+            },
+        ],
+    }
+}
+
+#[test]
+fn local_openai_model_matches_slug_when_config_key_changed() {
+    let providers = custom_model_providers(&[("gpt-compatible", "new-config-key")]);
+
+    let (_, model) = select_local_openai_model(&providers, "gpt-compatible").unwrap();
+
+    assert_eq!(model.config_key, "new-config-key");
+}
+
+#[test]
+fn local_openai_model_uses_only_configured_model_for_stale_selection() {
+    let providers = custom_model_providers(&[("gpt-compatible", "new-config-key")]);
+
+    let (_, model) = select_local_openai_model(&providers, "old-config-key").unwrap();
+
+    assert_eq!(model.slug, "gpt-compatible");
+}
+
+#[test]
+fn local_openai_model_uses_first_configured_model_for_stale_selection() {
+    let providers =
+        custom_model_providers(&[("first-model", "first-key"), ("second-model", "second-key")]);
+
+    let (_, model) = select_local_openai_model(&providers, "stale-key").unwrap();
+
+    assert_eq!(model.slug, "first-model");
 }
 
 #[test]

@@ -3,12 +3,17 @@ use std::sync::Arc;
 use warpui::r#async::executor::Background;
 
 use crate::auth::auth_state::AuthState;
+use crate::channel::ChannelState;
 use crate::send_telemetry_on_executor;
 use crate::server::telemetry::{DownloadSource, TelemetryEvent};
 
 /// Determine the Warp download method (if possible) and send a telemetry event reporting that
 /// method
 pub fn determine_and_report(auth_state: Arc<AuthState>, executor: Arc<Background>) {
+    if !ChannelState::is_telemetry_available() || ChannelState::is_external_network_disabled() {
+        return;
+    }
+
     let telemetry_executor = executor.clone();
     executor
         .spawn(async move {

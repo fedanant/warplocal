@@ -15,7 +15,7 @@ fn main() -> Result<()> {
         Channel::Oss,
         ChannelConfig {
             app_id: AppId::new("dev", "warp", "WarpTui"),
-            logfile_name: "warp-tui.log".into(),
+            logfile_name: "".into(),
             server_config: WarpServerConfig::production(),
             oz_config: OzConfig::production(),
             telemetry_config: None,

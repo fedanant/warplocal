@@ -142,6 +142,10 @@ impl AssetCacheExt for AssetCache {
 
 /// Fetches a file from the given `url` to memory.
 async fn fetch_file_to_memory(url: Url) -> Result<Bytes, anyhow::Error> {
+    if warp_core::channel::ChannelState::should_block_external_url_value(&url) {
+        anyhow::bail!("external network is disabled");
+    }
+
     cfg_if::cfg_if! {
         if #[cfg(target_family = "wasm")] {
             let response = reqwest::get(url).await?;

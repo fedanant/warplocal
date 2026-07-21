@@ -418,6 +418,12 @@ async fn send_initialize_request(
 ) -> Result<reqwest::StatusCode, rmcp::RmcpError> {
     use rmcp::transport::common::http_header::{EVENT_STREAM_MIME_TYPE, JSON_MIME_TYPE};
 
+    if warp_core::channel::ChannelState::should_block_external_url(url) {
+        return Err(rmcp::RmcpError::transport_creation::<ReqwestHttpTransport>(
+            "external network is disabled".to_string(),
+        ));
+    }
+
     let request = rmcp::model::InitializeRequest::new(make_client_info());
     let request = rmcp::model::ClientJsonRpcMessage::request(
         rmcp::model::ClientRequest::InitializeRequest(request),

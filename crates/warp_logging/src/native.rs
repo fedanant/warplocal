@@ -134,7 +134,10 @@ pub fn on_parent_process_crash() {
 /// - The .old files store the previous executions, with larger suffixes indicating older executions.
 pub async fn rotate_log_files() {
     let config = LOG_STATE.get().expect("Logging not initialized");
-    if !config.use_logfile {
+    if !config.use_logfile
+        || ChannelState::is_local_logging_disabled()
+        || ChannelState::logfile_name().is_empty()
+    {
         return;
     }
 
@@ -540,27 +543,31 @@ fn init_internal(
 
     let mut base_logger = env_logger::builder();
 
-    base_logger.filter_level(LevelFilter::Info);
+    if ChannelState::is_local_logging_disabled() {
+        base_logger.filter_level(LevelFilter::Off);
+    } else {
+        base_logger.filter_level(LevelFilter::Info);
 
-    // Only include `WARN` or higher logs for wgpu. By default, wgpu outputs logs at the `INFO`
-    // level multiple times _per_ frame. See https://github.com/gfx-rs/wgpu/issues/3206.
-    // Naga is overly noisy at `DEBUG`, so increase to `INFO`.
-    base_logger
-        .filter(Some("naga"), LevelFilter::Info)
-        .filter(Some("wgpu_core"), LevelFilter::Warn)
-        // Since we always pair an insertion with a deletion to avoid duplicate,
-        // tantivy will log a lot of warnings for deleting a non-existing doc.
-        .filter(Some("tantivy"), LevelFilter::Error)
-        .filter(
-            Some("wgpu_hal"),
-            // On Windows with the DX12 backend, wgpu_hal outputs a ton of WARN-level logs.
-            if cfg!(windows) {
-                LevelFilter::Error
-            } else {
-                LevelFilter::Warn
-            },
-        );
-    base_logger.parse_default_env();
+        // Only include `WARN` or higher logs for wgpu. By default, wgpu outputs logs at the `INFO`
+        // level multiple times _per_ frame. See https://github.com/gfx-rs/wgpu/issues/3206.
+        // Naga is overly noisy at `DEBUG`, so increase to `INFO`.
+        base_logger
+            .filter(Some("naga"), LevelFilter::Info)
+            .filter(Some("wgpu_core"), LevelFilter::Warn)
+            // Since we always pair an insertion with a deletion to avoid duplicate,
+            // tantivy will log a lot of warnings for deleting a non-existing doc.
+            .filter(Some("tantivy"), LevelFilter::Error)
+            .filter(
+                Some("wgpu_hal"),
+                // On Windows with the DX12 backend, wgpu_hal outputs a ton of WARN-level logs.
+                if cfg!(windows) {
+                    LevelFilter::Error
+                } else {
+                    LevelFilter::Warn
+                },
+            );
+        base_logger.parse_default_env();
+    }
 
     let stdout_is_a_tty = std::io::stdout().is_terminal();
     let in_ci = env::var("CI").is_ok();
@@ -570,6 +577,9 @@ fn init_internal(
         Some(LogDestination::Stderr) => false,
         None => !stdout_is_a_tty && !in_ci && !integration_test,
     };
+    let use_logfile = use_logfile
+        && !ChannelState::is_local_logging_disabled()
+        && !ChannelState::logfile_name().is_empty();
 
     let max_rotation = if is_cli {
         MAX_FILES_IN_CLI_ROTATION

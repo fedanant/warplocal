@@ -6,6 +6,7 @@ use ai::api_keys::{
 };
 use serde::{Deserialize, Serialize};
 use vec1::vec1;
+use warp_core::channel::ChannelState;
 use warp_core::features::FeatureFlag;
 use warp_errors::report_error;
 use warp_managed_secrets::ManagedSecretManager;
@@ -177,6 +178,19 @@ fn refresh_geap_credentials_with_options(
     force: bool,
     ctx: &mut ModelContext<ApiKeyManager>,
 ) {
+    if ChannelState::is_external_network_disabled() {
+        manager.set_geap_credentials_state(
+            GeapCredentialsState::Failed {
+                error: LoadGeapCredentialsError::ExchangeToken {
+                    status: None,
+                    detail: "external network is disabled".to_string(),
+                },
+            },
+            ctx,
+        );
+        return;
+    }
+
     let minted_for = match current_geap_policy(ctx) {
         GeapPolicy::Disabled => {
             manager.set_geap_credentials_state(GeapCredentialsState::Disabled, ctx);

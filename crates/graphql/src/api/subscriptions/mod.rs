@@ -8,6 +8,7 @@ use cynic::{QueryFragment, QueryVariables, StreamingOperation as CynicStreamingO
 use futures::StreamExt as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use warp_core::channel::ChannelState;
 
 const PROTOCOL: &str = "graphql-transport-ws";
 
@@ -46,6 +47,9 @@ where
     // TODO: eventually, we might want to explore re-using the client. But for now,
     // we only have one subscription so let's just create a new one (we have to
     // anyways for retry logic).
+    if ChannelState::should_block_external_url(server_url) {
+        anyhow::bail!("external network is disabled");
+    }
 
     let socket =
         websocket::WebSocket::connect_with_headers(server_url, Some(PROTOCOL), handshake_headers)

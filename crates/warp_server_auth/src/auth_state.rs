@@ -132,6 +132,10 @@ impl AuthState {
             return state;
         }
 
+        if !ChannelState::is_account_auth_available() {
+            return state;
+        }
+
         if let Some(api_key_value) = api_key {
             log::info!("Authenticating via API key");
             let formatted = if api_key_value.starts_with(API_KEY_PREFIX) {

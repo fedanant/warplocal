@@ -1342,6 +1342,12 @@ pub(crate) fn initialize_app(
         cfg_if::cfg_if! {
             if #[cfg(feature = "integration_tests")] {
                 warpui_extras::secure_storage::register_noop(&secure_storage_service_name, ctx);
+            } else if #[cfg(all(feature = "skip_login", target_os = "macos"))] {
+                warpui_extras::secure_storage::register_with_local_files(
+                    &secure_storage_service_name,
+                    warp_core::paths::state_dir().join("secure_storage"),
+                    ctx,
+                )
             } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
                 warpui_extras::secure_storage::register_with_fallback(&secure_storage_service_name, warp_core::paths::state_dir(), ctx)
             } else if #[cfg(target_os = "windows")] {

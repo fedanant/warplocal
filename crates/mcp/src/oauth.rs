@@ -263,6 +263,12 @@ pub async fn make_authenticated_client(
     http_client: reqwest::Client,
     auth_context: AuthContext,
 ) -> Result<(AuthClient<reqwest::Client>, bool), AuthError> {
+    if ChannelState::should_block_external_url(resource_url) {
+        return Err(AuthError::AuthorizationFailed(
+            "external network is disabled".to_string(),
+        ));
+    }
+
     let AuthContext {
         callback_mode,
         uuid,

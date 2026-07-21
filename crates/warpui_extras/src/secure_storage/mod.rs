@@ -4,6 +4,8 @@
 //! system, implementations of the API for various platforms, testing
 //! utilities, and extension traits to improve ergonomics of using the APIs.
 
+#[cfg(target_os = "macos")]
+mod file;
 #[cfg(not(target_family = "wasm"))]
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), path = "linux.rs")]
@@ -66,6 +68,17 @@ pub fn register_noop(service_name: &str, ctx: &mut warpui_core::AppContext) {
 /// Reads report missing values, while writes and removals succeed without accessing storage.
 pub fn register_unavailable(ctx: &mut warpui_core::AppContext) {
     ctx.add_singleton_model(|_| -> Model { Box::new(unavailable::SecureStorage) });
+}
+
+#[cfg(target_os = "macos")]
+pub fn register_with_local_files(
+    service_name: &str,
+    storage_dir: std::path::PathBuf,
+    ctx: &mut warpui_core::AppContext,
+) {
+    ctx.add_singleton_model(|_| -> Model {
+        Box::new(file::SecureStorage::new(service_name, storage_dir))
+    });
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

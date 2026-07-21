@@ -23,6 +23,7 @@ use super::agent_sdk::driver::AgentDriver;
 use super::aws_credentials::{
     AWS_BEDROCK_STS_AUDIENCE, BEDROCK_IDENTITY_TOKEN_DURATION, aws_role_session_name, sts_client,
 };
+use crate::channel::ChannelState;
 
 /// How long to wait between Bedrock credential refresh attempts — well ahead of the
 /// 1-hour STS temporary credential expiry, matching the approach used for git credentials.
@@ -44,6 +45,10 @@ async fn try_refresh(
     region: &str,
     foreground: &ModelSpawner<AgentDriver>,
 ) -> Result<()> {
+    if ChannelState::is_external_network_disabled() {
+        anyhow::bail!("external network is disabled");
+    }
+
     // Step 1: Mint a new OIDC identity token via the model context.
     let token_future = foreground
         .spawn(|_, ctx| {

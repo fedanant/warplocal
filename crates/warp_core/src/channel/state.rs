@@ -204,6 +204,49 @@ impl ChannelState {
         CHANNEL_STATE.lock().config.crash_reporting_config.is_some()
     }
 
+    /// Returns whether this build should permit account authentication flows.
+    pub fn is_account_auth_available() -> bool {
+        !Self::is_external_network_disabled()
+    }
+
+    /// Returns whether outbound non-local network requests should be blocked.
+    ///
+    /// The OSS channel is offline/private by default. Tests and test utility
+    /// builds keep network access available so mock servers continue to work.
+    pub fn is_external_network_disabled() -> bool {
+        cfg_if::cfg_if! {
+            if #[cfg(any(test, feature = "test-util", feature = "integration_tests"))] {
+                false
+            } else {
+                matches!(Self::channel(), Channel::Oss)
+                    || env_var_truthy("WARP_DISABLE_EXTERNAL_NETWORK")
+            }
+        }
+    }
+
+    pub fn should_block_external_url(url: &str) -> bool {
+        Self::is_external_network_disabled()
+            && Url::parse(url)
+                .map(|url| !is_loopback_url(&url))
+                .unwrap_or(true)
+    }
+
+    pub fn should_block_external_url_value(url: &Url) -> bool {
+        Self::is_external_network_disabled() && !is_loopback_url(url)
+    }
+
+    /// Returns whether local file logging should be suppressed.
+    pub fn is_local_logging_disabled() -> bool {
+        cfg_if::cfg_if! {
+            if #[cfg(any(test, feature = "test-util", feature = "integration_tests"))] {
+                false
+            } else {
+                matches!(Self::channel(), Channel::Oss)
+                    || env_var_truthy("WARP_DISABLE_LOCAL_LOGGING")
+            }
+        }
+    }
+
     pub fn releases_base_url() -> Cow<'static, str> {
         CHANNEL_STATE
             .lock()
@@ -258,6 +301,10 @@ impl ChannelState {
     }
 
     pub fn session_sharing_server_url() -> Option<Cow<'static, str>> {
+        if Self::is_external_network_disabled() {
+            return None;
+        }
+
         cfg_if::cfg_if! {
             if #[cfg(feature = "test-util")] {
                 Some(Cow::Borrowed("fake_session_sharing_url"))
@@ -449,4 +496,25 @@ fn app_id_from_bundle() -> Option<AppId> {
     }
 
     None
+}
+
+fn env_var_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| {
+            matches!(
+                value.as_str(),
+                "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn is_loopback_url(url: &Url) -> bool {
+    match url.host_str() {
+        Some("localhost") => true,
+        Some(host) => host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|addr| addr.is_loopback()),
+        None => false,
+    }
 }

@@ -58,6 +58,7 @@ pub mod headers {
 /// Only read when the channel is `Channel::Integration`. The value is a newline-separated
 /// list of `Name:Value` pairs, where each pair is split on the first colon.
 const EXTRA_HTTP_HEADERS_ENV_VAR: &str = "WARP_EXTRA_HTTP_HEADERS";
+const BLOCKED_EXTERNAL_NETWORK_URL: &str = "http://127.0.0.1:1/__warp_external_network_disabled__";
 
 /// A wrapper around a `reqwest::Client` to execute requests. Returns a custom `RequestBuilder` type
 /// that ensures any call to the underlying `reqwest::Client` are properly adapted so that they can
@@ -369,10 +370,14 @@ impl Client {
     /// Core request execution logic shared by all platforms.
     async fn execute_inner(&self, request: Request) -> reqwest::Result<Response> {
         let Request {
-            wrapped: request,
+            wrapped: mut request,
             serialized_payload,
             prevent_sleep_reason,
         } = request;
+
+        if should_block_external_request(request.url()) {
+            request = self.wrapped.get(BLOCKED_EXTERNAL_NETWORK_URL).build()?;
+        }
 
         if let Some(before_response_send_fn) = &self.before_request_sent {
             before_response_send_fn(&request, &serialized_payload);
@@ -442,6 +447,10 @@ fn current_trace_link_header() -> Option<String> {
     None
 }
 
+fn should_block_external_request(url: &reqwest::Url) -> bool {
+    ChannelState::should_block_external_url_value(url)
+}
+
 impl<'a> RequestBuilder<'a> {
     pub fn build(self) -> reqwest::Result<Request> {
         self.build_split().1
@@ -497,10 +506,20 @@ impl<'a> RequestBuilder<'a> {
     /// Sends the request to the endpoint, which is assumed to be a streaming server-sent-events
     /// endpoint, and returns a corresponding `EventSource`.
     pub fn eventsource(self) -> EventSourceStream {
+        let wrapped = if self
+            .wrapped
+            .try_clone()
+            .and_then(|builder| builder.build().ok())
+            .is_some_and(|request| should_block_external_request(request.url()))
+        {
+            self.client.wrapped.get(BLOCKED_EXTERNAL_NETWORK_URL)
+        } else {
+            self.wrapped
+        };
+
         cfg_if::cfg_if! {
             if #[cfg(target_family = "wasm")] {
-                let mut stream = self
-                    .wrapped
+                let mut stream = wrapped
                     .eventsource()
                     .expect("Request type for SSE endpoint must be cloneable.");
 
@@ -520,8 +539,7 @@ impl<'a> RequestBuilder<'a> {
                     }
                 };
             } else {
-                let mut stream = self
-                    .wrapped
+                let mut stream = wrapped
                     .eventsource()
                     .expect("Request type for SSE endpoint must be cloneable.");
 

@@ -96,6 +96,10 @@ impl TelemetryApi {
         let events = warpui::telemetry::flush_events();
         let event_count = events.len();
 
+        if !ChannelState::is_telemetry_available() || ChannelState::is_external_network_disabled() {
+            return Ok(event_count);
+        }
+
         #[cfg(not(target_family = "wasm"))]
         if FeatureFlag::SendTelemetryToFile.is_enabled() {
             self.persist_events_to_telemetry_log_file(events.clone())?;
@@ -122,6 +126,10 @@ impl TelemetryApi {
         path: &Path,
         settings_snapshot: PrivacySettingsSnapshot,
     ) -> Result<()> {
+        if !ChannelState::is_telemetry_available() || ChannelState::is_external_network_disabled() {
+            return Ok(());
+        }
+
         if path.exists() {
             let file = File::open(path)?;
             let events: Vec<RudderBatchMessage> = serde_json::from_reader(file)?;
@@ -163,6 +171,11 @@ impl TelemetryApi {
         settings_snapshot: PrivacySettingsSnapshot,
         path: impl AsRef<Path>,
     ) -> Result<()> {
+        if !ChannelState::is_telemetry_available() || ChannelState::is_external_network_disabled() {
+            clear_event_queue();
+            return Result::Ok(());
+        }
+
         if settings_snapshot.should_disable_telemetry() {
             log::info!("Not writing queued events to disk because telemetry is disabled.");
             return Result::Ok(());
@@ -242,6 +255,12 @@ impl TelemetryApi {
         settings_snapshot: PrivacySettingsSnapshot,
     ) -> impl Future<Output = Result<()>> + '_ {
         let work = async move {
+            if !ChannelState::is_telemetry_available()
+                || ChannelState::is_external_network_disabled()
+            {
+                return Result::Ok(());
+            }
+
             if settings_snapshot.should_disable_telemetry() {
                 log::info!("Not sending telemetry event because telemetry is disabled.");
                 return Result::Ok(());

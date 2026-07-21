@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use anyhow::{Context, bail};
 use futures_util::StreamExt;
+use serde::Deserialize;
+use serde_json::json;
+use uuid::Uuid;
 use warp_core::features::FeatureFlag;
 use warp_multi_agent_api as api;
 
@@ -16,6 +20,12 @@ pub async fn generate_multi_agent_output(
     mut params: RequestParams,
     cancellation_rx: futures::channel::oneshot::Receiver<()>,
 ) -> Result<ResponseStream, ConvertToAPITypeError> {
+    if cfg!(feature = "skip_login") && params.custom_model_providers.is_some() {
+        return generate_local_openai_compatible_output(server_api, params, cancellation_rx)
+            .await
+            .map_err(ConvertToAPITypeError::from);
+    }
+
     let supported_tools = params
         .supported_tools_override
         .take()
@@ -179,6 +189,213 @@ async fn convert_multi_agent_client_error(
         }
     };
     Arc::new(error)
+}
+
+#[derive(Deserialize)]
+struct ChatCompletionResponse {
+    choices: Vec<ChatCompletionChoice>,
+}
+
+#[derive(Deserialize)]
+struct ChatCompletionChoice {
+    message: ChatCompletionMessage,
+}
+
+#[derive(Deserialize)]
+struct ChatCompletionMessage {
+    content: Option<String>,
+}
+
+fn select_local_openai_model<'a>(
+    providers: &'a api::request::settings::CustomModelProviders,
+    selected_model: &str,
+) -> Option<(
+    &'a api::request::settings::custom_model_providers::CustomModelProvider,
+    &'a api::request::settings::custom_model_providers::CustomModel,
+)> {
+    let exact_match = providers.providers.iter().find_map(|provider| {
+        provider
+            .models
+            .iter()
+            .find(|model| model.config_key == selected_model || model.slug == selected_model)
+            .map(|model| (provider, model))
+    });
+    if exact_match.is_some() {
+        return exact_match;
+    }
+
+    let mut configured_models = providers
+        .providers
+        .iter()
+        .flat_map(|provider| provider.models.iter().map(move |model| (provider, model)));
+    configured_models.next()
+}
+
+async fn generate_local_openai_compatible_output(
+    server_api: Arc<ServerApi>,
+    params: RequestParams,
+    cancellation_rx: futures::channel::oneshot::Receiver<()>,
+) -> anyhow::Result<ResponseStream> {
+    let providers = params
+        .custom_model_providers
+        .as_ref()
+        .context("No OpenAI-compatible endpoint is configured")?;
+    let selected_model = params.model.as_str();
+    let (provider, model) = select_local_openai_model(providers, selected_model).context(
+        "The selected model does not belong to a configured OpenAI-compatible endpoint; select one of the endpoint's models",
+    )?;
+
+    let mut messages = vec![json!({
+        "role": "system",
+        "content": "You are a concise terminal and software-development assistant. Answer the user directly."
+    })];
+    for task in &params.tasks {
+        for message in &task.messages {
+            match &message.message {
+                Some(api::message::Message::UserQuery(query)) => {
+                    messages.push(json!({ "role": "user", "content": query.query }));
+                }
+                Some(api::message::Message::AgentOutput(output)) => {
+                    messages.push(json!({ "role": "assistant", "content": output.text }));
+                }
+                _ => {}
+            }
+        }
+    }
+    for input in &params.input {
+        match input {
+            crate::ai::agent::AIAgentInput::UserQuery { query, .. }
+            | crate::ai::agent::AIAgentInput::AutoCodeDiffQuery { query, .. }
+            | crate::ai::agent::AIAgentInput::CreateNewProject { query, .. } => {
+                messages.push(json!({ "role": "user", "content": query }));
+            }
+            crate::ai::agent::AIAgentInput::SummarizeConversation { prompt, .. } => {
+                messages.push(json!({
+                    "role": "user",
+                    "content": prompt.as_deref().unwrap_or("Summarize the conversation.")
+                }));
+            }
+            _ => {}
+        }
+    }
+    if messages.len() == 1 {
+        bail!("This local OpenAI-compatible request does not contain a user prompt");
+    }
+
+    let url = openai_chat_completions_url(&provider.base_url);
+    let request = json!({
+        "model": model.slug,
+        "messages": messages,
+        "stream": false
+    });
+    let response_fut = server_api
+        .http_client()
+        .post(url)
+        .bearer_auth(&provider.api_key)
+        .json(&request)
+        .send();
+    futures::pin_mut!(response_fut);
+    futures::pin_mut!(cancellation_rx);
+    let response = match futures::future::select(response_fut, cancellation_rx).await {
+        futures::future::Either::Left((response, _)) => response?,
+        futures::future::Either::Right(_) => bail!("OpenAI-compatible request cancelled"),
+    };
+    let status = response.status();
+    let body = response.text().await?;
+    if !status.is_success() {
+        bail!("OpenAI-compatible endpoint returned {status}: {body}");
+    }
+    let completion: ChatCompletionResponse =
+        serde_json::from_str(&body).context("Invalid Chat Completions response")?;
+    let text = completion
+        .choices
+        .into_iter()
+        .next()
+        .and_then(|choice| choice.message.content)
+        .filter(|content| !content.is_empty())
+        .context("Chat Completions response contained no assistant text")?;
+
+    let conversation_id = params
+        .conversation_token
+        .as_ref()
+        .map(|token| token.as_str().to_owned())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let request_id = Uuid::new_v4().to_string();
+    let existing_task_id = params
+        .tasks
+        .first()
+        .map(|task| task.id.clone())
+        .filter(|id| !id.is_empty());
+    let task_id = existing_task_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let output_message = api::Message {
+        id: Uuid::new_v4().to_string(),
+        task_id: task_id.clone(),
+        request_id: request_id.clone(),
+        message: Some(api::message::Message::AgentOutput(
+            api::message::AgentOutput { text },
+        )),
+        ..Default::default()
+    };
+    let mut actions = vec![];
+    if existing_task_id.is_none() {
+        actions.push(api::ClientAction {
+            action: Some(api::client_action::Action::CreateTask(
+                api::client_action::CreateTask {
+                    task: Some(api::Task {
+                        id: task_id.clone(),
+                        description: "Local OpenAI-compatible conversation".to_owned(),
+                        ..Default::default()
+                    }),
+                },
+            )),
+        });
+    }
+    actions.push(api::ClientAction {
+        action: Some(api::client_action::Action::AddMessagesToTask(
+            api::client_action::AddMessagesToTask {
+                task_id,
+                messages: vec![output_message],
+            },
+        )),
+    });
+    let events = vec![
+        Ok(api::ResponseEvent {
+            r#type: Some(api::response_event::Type::Init(
+                api::response_event::StreamInit {
+                    conversation_id: conversation_id.clone(),
+                    request_id,
+                    run_id: conversation_id,
+                },
+            )),
+        }),
+        Ok(api::ResponseEvent {
+            r#type: Some(api::response_event::Type::ClientActions(
+                api::response_event::ClientActions { actions },
+            )),
+        }),
+        Ok(api::ResponseEvent {
+            r#type: Some(api::response_event::Type::Finished(
+                api::response_event::StreamFinished {
+                    reason: Some(api::response_event::stream_finished::Reason::Done(
+                        api::response_event::stream_finished::Done {},
+                    )),
+                    ..Default::default()
+                },
+            )),
+        }),
+    ];
+    Ok(Box::pin(futures::stream::iter(events)))
+}
+
+fn openai_chat_completions_url(base_url: &str) -> String {
+    let base_url = base_url.trim_end_matches('/');
+    if base_url.ends_with("/chat/completions") {
+        base_url.to_owned()
+    } else {
+        format!("{base_url}/chat/completions")
+    }
 }
 
 fn api_keys_with_warp_credit_fallback_setting(

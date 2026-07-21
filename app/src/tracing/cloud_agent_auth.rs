@@ -30,6 +30,7 @@ use futures_util::stream::AbortHandle;
 use http::header::{AUTHORIZATION, HeaderValue};
 use instant::Instant;
 use opentelemetry_http::{Bytes, HttpClient, HttpError, Request, Response};
+use warp_core::channel::ChannelState;
 use warp_managed_secrets::client::{IdentityTokenOptions, ManagedSecretsClient, TaskIdentityToken};
 use warpui::r#async::{FutureExt as _, Timer};
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
@@ -71,6 +72,12 @@ impl AuthContext {
     /// The caller treats failure as an opt-out so normal processes and partially rolled-out cloud
     /// agents retain no-op tracing behavior.
     pub(super) fn from_environment() -> anyhow::Result<Self> {
+        if ChannelState::is_external_network_disabled() {
+            // TODO: Audit that the environment access only happens in single-threaded code.
+            unsafe { std::env::remove_var(CLOUD_AGENT_OTLP_TOKEN) };
+            anyhow::bail!("external network is disabled");
+        }
+
         let token =
             std::env::var(CLOUD_AGENT_OTLP_TOKEN).context("Cloud-agent OTLP token is missing")?;
         // Remove the bootstrap secret as soon as it is owned so child processes cannot inherit it.
@@ -271,6 +278,8 @@ fn validate_refreshed_token_run_id(
 enum AuthenticatedHttpError {
     #[error("No unexpired cloud-agent OTLP token is available")]
     NoValidToken,
+    #[error("external network is disabled")]
+    ExternalNetworkDisabled,
     #[error("Cloud-agent OTLP request failed with HTTP status {0}")]
     HttpStatus(u16),
 }
@@ -320,6 +329,10 @@ impl HttpClient for AuthenticatedHttpClient {
         self.authorize_request(&mut request)?;
 
         let request: reqwest::Request = request.try_into()?;
+        if ChannelState::should_block_external_url_value(request.url()) {
+            return Err(AuthenticatedHttpError::ExternalNetworkDisabled.into());
+        }
+
         // Reqwest requires a Tokio-compatible context, while the exporter may use another executor.
         let (status, response) = Compat::new(async {
             let mut response = self.inner.execute(request).await?;

@@ -18,4 +18,5 @@ futures.workspace = true
 log.workspace = true
 reqwest.workspace = true
 url.workspace = true
+warp_core.workspace = true
 warpui_core.workspace = true

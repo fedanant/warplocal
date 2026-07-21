@@ -9,6 +9,7 @@ use futures::StreamExt;
 use http::Uri;
 use reqwest::header::ACCEPT;
 use sse_stream::SseStream;
+use warp_core::channel::ChannelState;
 
 use super::sse_client::{SseClient, SseClientConfig, SseClientTransport, SseTransportError};
 
@@ -30,7 +31,15 @@ impl SseClient for reqwest::Client {
         message: rmcp::model::ClientJsonRpcMessage,
         auth_token: Option<String>,
     ) -> Result<(), SseTransportError<Self::Error>> {
-        let mut request_builder = self.post(uri.to_string()).json(&message);
+        let uri = uri.to_string();
+        if ChannelState::should_block_external_url(&uri) {
+            return Err(SseTransportError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "external network is disabled",
+            )));
+        }
+
+        let mut request_builder = self.post(uri).json(&message);
         if let Some(auth_header) = auth_token {
             request_builder = request_builder.bearer_auth(auth_header);
         }
@@ -48,9 +57,15 @@ impl SseClient for reqwest::Client {
         last_event_id: Option<String>,
         auth_token: Option<String>,
     ) -> Result<super::client_side_sse::BoxedSseResponse, SseTransportError<Self::Error>> {
-        let mut request_builder = self
-            .get(uri.to_string())
-            .header(ACCEPT, EVENT_STREAM_MIME_TYPE);
+        let uri = uri.to_string();
+        if ChannelState::should_block_external_url(&uri) {
+            return Err(SseTransportError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "external network is disabled",
+            )));
+        }
+
+        let mut request_builder = self.get(uri).header(ACCEPT, EVENT_STREAM_MIME_TYPE);
         if let Some(auth_header) = auth_token {
             request_builder = request_builder.bearer_auth(auth_header);
         }

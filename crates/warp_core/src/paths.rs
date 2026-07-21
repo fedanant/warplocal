@@ -257,8 +257,12 @@ pub fn state_dir() -> PathBuf {
 ///
 /// On macOS, this will use the App Group container directory if available.
 pub fn secure_state_dir() -> Option<PathBuf> {
-    // Do not use the secure state directory in integration tests, which have a temporary home directory instead.
-    if ChannelState::channel() == Channel::Integration {
+    // Integration tests use a temporary home directory, and local builds must not access another
+    // Warp channel's App Group container.
+    if matches!(
+        ChannelState::channel(),
+        Channel::Integration | Channel::Local
+    ) {
         return None;
     }
 
